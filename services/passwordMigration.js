@@ -10,12 +10,9 @@ const DEMO_PASSWORDS = {
   "dipteskundu6@gmail.com": "dipteskundu6@gmail.com",
 };
 
-let migrated = false;
+let migrationPromise = null;
 
-export async function migrateDemoPasswords(db) {
-  if (migrated) return;
-  migrated = true;
-
+async function runDemoPasswordMigration(db) {
   const users = db.collection("users");
   for (const [email, password] of Object.entries(DEMO_PASSWORDS)) {
     const user = await users.findOne({ email });
@@ -25,4 +22,14 @@ export async function migrateDemoPasswords(db) {
     await users.updateOne({ _id: user._id }, { $set: { password: hash } });
     // output removed
   }
+}
+
+export function migrateDemoPasswords(db) {
+  if (!migrationPromise) {
+    migrationPromise = runDemoPasswordMigration(db).catch((error) => {
+      migrationPromise = null;
+      throw error;
+    });
+  }
+  return migrationPromise;
 }
