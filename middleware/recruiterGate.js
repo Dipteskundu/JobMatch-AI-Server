@@ -8,6 +8,16 @@ export function requireRecruiter(req, res, next) {
     return res.status(403).json({ success: false, message: "Recruiter access required" });
   }
 
+  // Check if recruiter is verified
+  const db = getDB();
+  const user = await db.collection('users').findOne({ firebaseUid: req.user?.uid });
+  if (user && user.role === 'recruiter' && !user.isRecruiterVerified) {
+    return res.status(403).json({
+      success: false,
+      message: "Recruiter must complete verification before posting jobs",
+    });
+  }
+
   return next();
 }
 
