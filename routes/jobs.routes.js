@@ -3,6 +3,7 @@
 
 import express from "express";
 import { ObjectId } from "mongodb";
+import { verifyToken } from "../middleware/auth.js";
 import { getDB } from "../config/db.js";
 import { analyzeSkillGap } from "../services/skillGapService.js";
 
@@ -38,6 +39,19 @@ router.get("/api/jobs", async (req, res) => {
 router.post("/api/jobs", async (req, res) => {
   try {
     const db = getDB();
+    const { role } = req.user;
+    
+    // Check if recruiter is verified
+    if (role === 'recruiter' || role === 'employer') {
+      const user = await db.collection('users').findOne({ firebaseUid: req.user?.uid });
+      if (user && !user.isRecruiterVerified) {
+        return res.status(403).json({
+          success: false,
+          message: "Recruiter must complete verification before posting jobs",
+        });
+      }
+    }
+
     const {
       title,
       company,
@@ -61,7 +75,6 @@ router.post("/api/jobs", async (req, res) => {
         success: false,
         message: "Please provide title, company, and location",
       });
-    }
 
     // 3️⃣ Create job object
     const newJob = {
@@ -235,7 +248,7 @@ router.delete("/api/jobs/:id", async (req, res) => {
 //
 // POST: Apply to a Job
 // =======================================
-router.post("/api/jobs/:id/apply", async (req, res) => {
+router.post("/api/jobs/:id/apply", [verifyToken], async (req, res) => {
   try {
     const db = getDB();
     const { id } = req.params;
@@ -245,6 +258,13 @@ router.post("/api/jobs/:id/apply", async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "uid and email are required",
+      });
+    }
+    // Admins cannot apply for jobs
+    if (req.user?.role === "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Admins cannot apply for jobs",
       });
     }
 

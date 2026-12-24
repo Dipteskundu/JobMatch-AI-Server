@@ -152,6 +152,8 @@ router.post("/register", authLimiter, async (req, res) => {
       firebaseUid: crypto.randomUUID(), // legacy field still used as the user id
       isSkillVerified: false,
       verifiedSkills: [],
+      isRecruiterVerified: false,
+      nationalId: null,
       createdAt: now,
       lastLoginAt: now,
     };
