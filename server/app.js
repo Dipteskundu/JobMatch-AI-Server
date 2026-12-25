@@ -13,6 +13,8 @@
 // reads process.env (several modules read env vars at module scope).
 import "../config/dotenv.js";
 import express from "express";
+import helmet from "helmet";
+import compression from "compression";
 import cors from "cors";
 import { installAsyncErrorBridge } from "../middleware/asyncErrorBridge.js";
 
@@ -56,6 +58,10 @@ import { requireAdmin } from "../middleware/recruiterGate.js";
 installAsyncErrorBridge();
 
 const app = express();
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+app.use(helmet());
+app.use(compression());
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 

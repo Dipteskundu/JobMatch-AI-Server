@@ -40,7 +40,7 @@ router.post("/api/jobs", async (req, res) => {
   try {
     const db = getDB();
     const { role } = req.user;
-    
+
     // Check if recruiter is verified
     if (role === 'recruiter' || role === 'employer') {
       const user = await db.collection('users').findOne({ firebaseUid: req.user?.uid });
@@ -53,30 +53,20 @@ router.post("/api/jobs", async (req, res) => {
     }
 
     const {
-      title,
-      company,
-      location,
-      salary,
-      skills,
-      salaryRange,
-      experienceLevel,
-      employmentType,
-      posted,
-      postedBy,
-      description,
-      responsibilities,
-      vacancies,
-      deadline,
+      title, company, location, salary, skills, salaryRange,
+      experienceLevel, employmentType, posted, postedBy,
+      description, responsibilities, vacancies, deadline,
     } = req.body;
 
-    // 1️⃣ Extract fields from body
+    // Extract fields from body
     if (!title || !company || !location) {
       return res.status(400).json({
         success: false,
         message: "Please provide title, company, and location",
       });
+    }
 
-    // 3️⃣ Create job object
+    // Create job object
     const newJob = {
       title,
       company,
@@ -92,14 +82,14 @@ router.post("/api/jobs", async (req, res) => {
       responsibilities: responsibilities || [],
       vacancies: vacancies || null,
       deadline: deadline || null,
-      status: "pending", // New jobs start as pending
+      status: "pending",
       createdAt: new Date(),
     };
 
-    // 4️⃣ Insert into database
+    // Insert into database
     const result = await db.collection("find_jobs").insertOne(newJob);
 
-    // 5️⃣ Send response
+    // Send response
     res.status(201).json({
       success: true,
       message: "Job created successfully",
@@ -109,26 +99,17 @@ router.post("/api/jobs", async (req, res) => {
       },
     });
 
-    // 6️⃣ Persist match notifications for matching candidates (background)
+    // Persist match notifications for matching candidates (background)
     setImmediate(async () => {
       try {
-        const requiredSkills = (newJob.skills || []).map((s) =>
-          s.toLowerCase().trim(),
-        );
+        const requiredSkills = (newJob.skills || []).map((s) => s.toLowerCase().trim());
         if (requiredSkills.length > 0) {
-          const users = await db
-            .collection("users")
-            .find({ role: { $ne: "recruiter" } })
-            .toArray();
+          const users = await db.collection("users").find({ role: { $ne: "recruiter" } }).toArray();
           for (const candidate of users) {
-            const candidateSkills = (candidate.skills || []).map((s) =>
-              s.toLowerCase().trim(),
-            );
+            const candidateSkills = (candidate.skills || []).map((s) => s.toLowerCase().trim());
             if (!candidateSkills.length) continue;
 
-            const matching = requiredSkills.filter((s) =>
-              candidateSkills.includes(s),
-            );
+            const matching = requiredSkills.filter((s) => candidateSkills.includes(s));
             const fitScore = (matching.length / requiredSkills.length) * 100;
 
             if (fitScore >= 70 && candidate.firebaseUid) {
@@ -146,8 +127,8 @@ router.post("/api/jobs", async (req, res) => {
             }
           }
         }
-      } catch (err) {
-        // Notification error handled silently
+      } catch (gapError) {
+        // Skill gap analysis error handled silently
       }
     });
   } catch (error) {
