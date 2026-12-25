@@ -185,7 +185,6 @@ app.use(async (req, res, next) => {
 const PUBLIC_GET = [
   /^\/jobs$/,
   /^\/jobs\/[^/]+$/,
-  /^\/jobs\/[^/]+\/fit$/,
   /^\/companies$/,
   /^\/v1\/companies$/,
   /^\/v1\/learning\/paths$/,

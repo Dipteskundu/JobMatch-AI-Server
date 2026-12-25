@@ -18,8 +18,22 @@ router.get("/api/jobs/:id/fit", async (req, res) => {
         const { id } = req.params;
         const { uid } = req.query;
 
+        if (req.user?.role !== "candidate") {
+            return res.status(403).json({
+                success: false,
+                message: "Only candidates can view profile match scores",
+            });
+        }
+
         if (!uid) {
             return res.status(400).json({ success: false, message: "uid query param required" });
+        }
+
+        if (uid !== req.user.uid) {
+            return res.status(403).json({
+                success: false,
+                message: "You can only view your own profile match score",
+            });
         }
 
         if (!ObjectId.isValid(id)) {

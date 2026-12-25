@@ -1,5 +1,6 @@
 import express from "express";
 import { getDB } from "../config/db.js";
+import { hasVerifiedSkills } from "../services/applicationEligibility.js";
 
 const router = express.Router();
 
@@ -12,11 +13,19 @@ const router = express.Router();
 router.post("/api/jobs/:jobId/pre-apply-check", async (req, res) => {
   try {
     const db = getDB();
-    const { jobId } = req.params;
-    const { uid } = req.body;
+    const uid = req.user?.uid;
+    const requestedUid = req.body?.uid;
+
+    if (req.user?.role !== "candidate") {
+      return res.status(403).json({ success: false, message: "Only candidates can apply for jobs" });
+    }
 
     if (!uid) {
-      return res.status(400).json({ success: false, message: "uid is required" });
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+
+    if (requestedUid && requestedUid !== uid) {
+      return res.status(403).json({ success: false, message: "You can only apply as yourself" });
     }
 
     // Fetch candidate profile
@@ -26,18 +35,11 @@ router.post("/api/jobs/:jobId/pre-apply-check", async (req, res) => {
       return res.status(404).json({ success: false, message: "Candidate not found" });
     }
 
-    // Candidates must have at least one skill to be verified
-    const candidateSkills = Array.isArray(candidate.skills) ? candidate.skills : [];
-    const verifiedSkills = Array.isArray(candidate.verifiedSkills) ? candidate.verifiedSkills : [];
-    const hasDeclaredSkills = candidateSkills.length > 0;
-    const derivedSkillVerified =
-      hasDeclaredSkills &&
-      candidateSkills.every((skill) => verifiedSkills.includes(skill)) &&
-      verifiedSkills.length > 0;
-    const effectiveSkillVerified = Boolean(candidate.isSkillVerified) || derivedSkillVerified;
+    if (candidate.role !== "candidate") {
+      return res.status(403).json({ success: false, message: "Only candidates can apply for jobs" });
+    }
 
-    // --- Step 1: Skill Verification ---
-    if (!hasDeclaredSkills || !effectiveSkillVerified) {
+    if (!hasVerifiedSkills(candidate)) {
       return res.status(200).json({
         success: true,
         allowed: false,
@@ -47,22 +49,10 @@ router.post("/api/jobs/:jobId/pre-apply-check", async (req, res) => {
       });
     }
 
-    // --- Step 2: Communication Verification ---
-    if (!candidate.isCommunicationVerified) {
-      return res.status(200).json({
-        success: true,
-        allowed: false,
-        reason: "communication_not_verified",
-        redirectTo: "/verification/communication-intro",
-        message: "You must complete the Communication Verification test before applying.",
-      });
-    }
-
-    // --- Both passed ---
     return res.status(200).json({
       success: true,
       allowed: true,
-      message: "Candidate is verified. Proceed with application.",
+      message: "Skill verification complete. Proceed with application.",
     });
 
   } catch (error) {

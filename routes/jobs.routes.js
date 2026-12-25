@@ -6,6 +6,7 @@ import { ObjectId } from "mongodb";
 import { verifyToken } from "../middleware/auth.js";
 import { getDB } from "../config/db.js";
 import { analyzeSkillGap } from "../services/skillGapService.js";
+import { hasVerifiedSkills } from "../services/applicationEligibility.js";
 
 const router = express.Router();
 
@@ -233,20 +234,23 @@ router.post("/api/jobs/:id/apply", [verifyToken], async (req, res) => {
   try {
     const db = getDB();
     const { id } = req.params;
-    const { uid, email, jobTitle, company, location } = req.body;
+    const { jobTitle, company, location } = req.body || {};
+    const uid = req.user?.uid;
+    const requestedUid = req.body?.uid;
 
-    if (!uid || !email) {
-      return res.status(400).json({
-        success: false,
-        message: "uid and email are required",
-      });
-    }
-    // Admins cannot apply for jobs
-    if (req.user?.role === "admin") {
+    if (req.user?.role !== "candidate") {
       return res.status(403).json({
         success: false,
-        message: "Admins cannot apply for jobs",
+        message: "Only candidates can apply for jobs",
       });
+    }
+
+    if (!uid) {
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+
+    if (requestedUid && requestedUid !== uid) {
+      return res.status(403).json({ success: false, message: "You can only apply as yourself" });
     }
 
     if (!ObjectId.isValid(id)) {
@@ -254,6 +258,27 @@ router.post("/api/jobs/:id/apply", [verifyToken], async (req, res) => {
         success: false,
         message: "Invalid job ID format",
       });
+    }
+
+    const candidate = await db.collection("users").findOne({ firebaseUid: uid });
+    if (!candidate || candidate.role !== "candidate") {
+      return res.status(403).json({
+        success: false,
+        message: "Only candidate accounts can apply for jobs",
+      });
+    }
+
+    if (!hasVerifiedSkills(candidate)) {
+      return res.status(403).json({
+        success: false,
+        reason: "skill_not_verified",
+        message: "Complete skill verification before applying.",
+      });
+    }
+
+    const email = candidate.email || req.user.email;
+    if (!email) {
+      return res.status(400).json({ success: false, message: "Candidate email is required" });
     }
 
     const applications = db.collection("applications");
@@ -281,9 +306,6 @@ router.post("/api/jobs/:id/apply", [verifyToken], async (req, res) => {
         .findOne({ _id: new ObjectId(id) });
       const jobSkills = jobDoc?.skills || [];
 
-      const candidate = await db
-        .collection("users")
-        .findOne({ firebaseUid: uid });
       const candidateSkills = candidate?.skills || [];
 
       const skillGapResult = await analyzeSkillGap(candidateSkills, jobSkills);
