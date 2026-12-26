@@ -66,7 +66,7 @@ async function generateWithFallback(prompt, retryCount = 0) {
   }
 
   if (lastWas429 && retryCount < 1) {
-    const delay = Math.min(parseRetryDelay(lastError), 90);
+    const delay = Math.min(parseRetryDelay(lastError), 5);
     await sleep(delay);
     return generateWithFallback(prompt, retryCount + 1);
   }
