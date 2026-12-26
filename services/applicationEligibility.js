@@ -5,7 +5,7 @@ function normalizeSkill(skill) {
 export function hasVerifiedSkills(candidate) {
   const skills = Array.isArray(candidate?.skills) ? candidate.skills : [];
   if (skills.length === 0) return false;
-  if (candidate.isSkillVerified === true) return true;
+  if (candidate?.isSkillVerified) return true;
 
   const verifiedSkills = Array.isArray(candidate.verifiedSkills)
     ? new Set(candidate.verifiedSkills.map(normalizeSkill).filter(Boolean))
