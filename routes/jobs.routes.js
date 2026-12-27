@@ -228,6 +228,38 @@ router.delete("/api/jobs/:id", async (req, res) => {
 });
 
 //
+// GET: Check whether the authenticated candidate has applied to a job
+// =======================================
+router.get("/api/jobs/:id/application-status", [verifyToken], async (req, res) => {
+  try {
+    const { id } = req.params;
+    const uid = req.user?.uid;
+
+    if (req.user?.role !== "candidate") {
+      return res.status(403).json({
+        success: false,
+        message: "Only candidates can check application status",
+      });
+    }
+    if (!uid) {
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: "Invalid job ID format" });
+    }
+
+    const application = await getDB().collection("applications").findOne({
+      jobId: new ObjectId(id),
+      firebaseUid: uid,
+    }, { projection: { _id: 1 } });
+
+    return res.status(200).json({ success: true, applied: Boolean(application) });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Could not check application status" });
+  }
+});
+
+//
 // POST: Apply to a Job
 // =======================================
 router.post("/api/jobs/:id/apply", [verifyToken], async (req, res) => {
@@ -268,6 +300,19 @@ router.post("/api/jobs/:id/apply", [verifyToken], async (req, res) => {
       });
     }
 
+    const applications = db.collection("applications");
+    const existingApplication = await applications.findOne({
+      jobId: new ObjectId(id),
+      firebaseUid: uid,
+    }, { projection: { _id: 1 } });
+    if (existingApplication) {
+      return res.status(409).json({
+        success: false,
+        reason: "already_applied",
+        message: "You have already applied for this job.",
+      });
+    }
+
     if (!hasVerifiedSkills(candidate)) {
       return res.status(403).json({
         success: false,
@@ -280,8 +325,6 @@ router.post("/api/jobs/:id/apply", [verifyToken], async (req, res) => {
     if (!email) {
       return res.status(400).json({ success: false, message: "Candidate email is required" });
     }
-
-    const applications = db.collection("applications");
 
     const application = {
       jobId: new ObjectId(id),
