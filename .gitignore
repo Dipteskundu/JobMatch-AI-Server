@@ -3,3 +3,6 @@
 /node_modules
 .vercel
 jobmatching-firebase-adminsdk-.json
+
+# Firebase Admin service account credential
+/jobmatchaai-firebase-admin-sdk.json

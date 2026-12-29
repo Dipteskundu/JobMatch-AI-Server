@@ -86,9 +86,25 @@ flowchart LR
 ## ✨ Core Features
 
 ### 🔐 Authentication (JWT)
-This backend uses **Firebase Authentication** on the frontend and **Firebase Admin** on the backend.
-- Clients send a Firebase **ID Token** (JWT) in the `Authorization` header.
-- Middleware verifies the token and attaches `req.user` (uid, email, role).
+The frontend uses **Firebase Authentication** for email/password, Google, and GitHub credentials. It exchanges a Firebase ID token with `/api/auth/firebase`; this API issues the app JWT used by existing protected routes.
+
+#### Migrating existing email/password users
+Existing MongoDB bcrypt passwords can be imported into Firebase Auth without asking users to choose a new password. Configure `FIREBASE_SERVICE_ACCOUNT_JSON` as a backend-only secret for the matching Firebase project, then run a dry run followed by the apply command:
+
+```bash
+npm run migrate:firebase-auth
+npm run migrate:firebase-auth -- --apply
+```
+
+Back up MongoDB and Firebase Auth before applying. The tool preserves the app's stable `firebaseUid`, links imported Firebase UIDs to MongoDB profiles, and reports identity conflicts without overwriting Firebase users. Resolve any reported conflicts before considering the migration complete.
+
+Apply the migration while the old frontend is still supported; imported bcrypt hashes remain in MongoDB during cutover. After deploying and verifying the Firebase frontend, set `ALLOW_LEGACY_PASSWORD_AUTH=false` on the backend, then run:
+
+```bash
+npm run migrate:firebase-auth -- --finalize
+```
+
+Finalization removes the remaining MongoDB password hashes only if every legacy password account is linked to a matching Firebase user. It stops and reports conflicts otherwise.
 
 ### 💼 Job posting & management
 - Create jobs (starts as `pending`)
@@ -273,9 +289,9 @@ JWT_SECRET=
 JWT_EXPIRES_IN=7d
 # Optional for other AI-assisted features; resume extraction does not use it.
 GEMINI_API_KEY=
-# Optional Google sign-in configuration
-FIREBASE_API_KEY=
-FIREBASE_WEB_CLIENT_ID=
+# Optional Google and GitHub sign-in configuration (same project as frontend)
+NEXT_PUBLIC_FIREBASE_API_KEY=
+NEXT_PUBLIC_FIREBASE_PROJECT_ID=
 PORT=5001
 ```
 
@@ -357,7 +373,7 @@ This backend is Vercel-ready:
 Steps:
 1. Create a Vercel project from the backend Git repository and set its Root Directory to `./` (the repository root).
 2. Leave the Output Directory unset. The project uses the Node.js `26.x` runtime and `npm run build`; Vercel installs dependencies from `package-lock.json`.
-3. Add `MONGODB_URI` and `JWT_SECRET` to the Vercel project's Environment Variables for every environment you will deploy (Preview and Production). `MONGO_DB_NAME` is optional and defaults to `skillmatchai`. Add `GEMINI_API_KEY`, `FIREBASE_API_KEY`, and `FIREBASE_WEB_CLIENT_ID` only for features that use them. Do not upload or commit your local `.env`; Vercel injects configured values at runtime.
+3. Add `MONGODB_URI` and `JWT_SECRET` to the Vercel project's Environment Variables for every environment you will deploy (Preview and Production). `MONGO_DB_NAME` is optional and defaults to `skillmatchai`. Add `GEMINI_API_KEY` as needed. For Google and GitHub sign-in, add `NEXT_PUBLIC_FIREBASE_API_KEY` and `NEXT_PUBLIC_FIREBASE_PROJECT_ID` to both the backend and frontend Vercel projects. Enable both providers in Firebase Authentication and authorize the frontend domains. Do not upload or commit your local `.env`; Vercel injects configured values at runtime.
 4. Resume uploads are capped at 4 MiB to stay below Vercel's default 4.5 MB request-body limit. No large-request-body option is required for supported resume uploads.
 5. Deploy and set the frontend project's `NEXT_PUBLIC_API_BASE_URL` to this backend project's Vercel origin. Smoke-test both resume flows with searchable and scanned PDF, DOCX, and TXT files under 4 MiB. Scanned PDF OCR is English-only and processes at most two scanned pages per upload.
 

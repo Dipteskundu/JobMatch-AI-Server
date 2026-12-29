@@ -16,6 +16,7 @@ import express from "express";
 import helmet from "helmet";
 import compression from "compression";
 import cors from "cors";
+import { rateLimit } from "express-rate-limit";
 import { installAsyncErrorBridge } from "../middleware/asyncErrorBridge.js";
 
 import {
@@ -90,6 +91,13 @@ if (errors.length) {
 
 const hasFatalEnv = errors.length > 0;
 
+const healthLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 60,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+});
+
 // Applied app-wide (not just under /api) so `/` and `/health` send the same
 // CORS headers as the API, and so OPTIONS preflight is answered for every
 // path. `origin: "*"` is valid here because `credentials` is false: the client
@@ -119,47 +127,55 @@ app.get("/", (req, res) => {
 // Liveness stays HTTP 200 (documented contract). `db` is derived from the
 // connection state rather than a timed ping: a cold Atlas connect takes ~6s and
 // must not be misread as "down", while a failed attempt answers immediately.
-app.get("/health", async (req, res) => {
-  const state = getDbState();
+app.get(
+  "/health",
+  (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+  },
+  healthLimiter,
+  async (req, res) => {
+    const state = getDbState();
 
-  if (state === "error") {
+    if (state === "error") {
+      return res.status(200).json({
+        success: true,
+        status: "degraded",
+        db: "down",
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (state === "idle") {
+      // Warm the connection in the background; the next check reports the result.
+      connectDB().catch(() => {});
+    }
+
+    if (state !== "connected") {
+      return res.status(200).json({
+        success: true,
+        status: "starting",
+        db: "connecting",
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    // Connected: confirm the handle still answers before claiming "up".
+    let db = "up";
+    try {
+      await pingDB();
+    } catch {
+      db = "down";
+    }
+
     return res.status(200).json({
       success: true,
-      status: "degraded",
-      db: "down",
+      status: db === "up" ? "ok" : "degraded",
+      db,
       timestamp: new Date().toISOString(),
     });
-  }
-
-  if (state === "idle") {
-    // Warm the connection in the background; the next check reports the result.
-    connectDB().catch(() => {});
-  }
-
-  if (state !== "connected") {
-    return res.status(200).json({
-      success: true,
-      status: "starting",
-      db: "connecting",
-      timestamp: new Date().toISOString(),
-    });
-  }
-
-  // Connected: confirm the handle still answers before claiming "up".
-  let db = "up";
-  try {
-    await pingDB();
-  } catch {
-    db = "down";
-  }
-
-  return res.status(200).json({
-    success: true,
-    status: db === "up" ? "ok" : "degraded",
-    db,
-    timestamp: new Date().toISOString(),
-  });
-});
+  },
+);
 
 app.use(async (req, res, next) => {
   if (hasFatalEnv) {
@@ -197,7 +213,7 @@ const ADMIN_ONLY = [/^\/admin\//, /^\/dashboard\/admin$/, /^\/v1\/admin\//];
 app.use("/api", (req, res, next) => {
   const path = req.path.replace(/\/+$/, "") || "/";
 
-  if (req.method === "POST" && ["/auth/login", "/auth/register", "/auth/refresh", "/auth/logout", "/auth/google"].includes(path)) {
+  if (req.method === "POST" && ["/auth/login", "/auth/register", "/auth/refresh", "/auth/logout", "/auth/google", "/auth/firebase"].includes(path)) {
     return next();
   }
   if (req.method === "POST" && path === "/chatbot/ask-public") {

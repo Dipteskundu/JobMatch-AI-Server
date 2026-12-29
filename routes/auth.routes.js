@@ -1,6 +1,6 @@
 // routes/auth.routes.js
 // JWT authentication: email/password login + registration + profile reads.
-// Replaces Firebase Auth as the identity provider for the app.
+// Firebase social sign-in and email/password login share one JWT session.
 
 import express from "express";
 import crypto from "crypto";
@@ -10,6 +10,11 @@ import { rateLimit } from "express-rate-limit";
 import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
 import { loadEnv } from "../config/env.js";
+import {
+  getFirebasePasswordIdentity,
+  getFirebaseSocialIdentity,
+  verifyFirebaseIdToken,
+} from "../services/firebaseAuth.js";
 
 const router = express.Router();
 
@@ -27,6 +32,16 @@ const authLimiter = rateLimit({
   skipSuccessfulRequests: true,
   message: { success: false, message: "Too many attempts. Try again in 15 minutes." },
 });
+
+function legacyPasswordAuth(req, res, next) {
+  if (String(process.env.ALLOW_LEGACY_PASSWORD_AUTH || "true").toLowerCase() === "false") {
+    return res.status(410).json({
+      success: false,
+      message: "Email and password authentication is handled by Firebase.",
+    });
+  }
+  return next();
+}
 
 function signToken(user) {
   return jwt.sign(
@@ -80,7 +95,7 @@ function publicUser(user) {
 }
 
 // POST /api/auth/login
-router.post("/login", authLimiter, async (req, res) => {
+router.post("/login", authLimiter, legacyPasswordAuth, async (req, res) => {
   try {
     const users = getDB().collection("users");
     const email = String(req.body?.email || "").trim().toLowerCase();
@@ -122,7 +137,7 @@ router.post("/login", authLimiter, async (req, res) => {
 });
 
 // POST /api/auth/register
-router.post("/register", authLimiter, async (req, res) => {
+router.post("/register", authLimiter, legacyPasswordAuth, async (req, res) => {
   try {
     const users = getDB().collection("users");
     const email = String(req.body?.email || "").trim().toLowerCase();
@@ -214,107 +229,153 @@ router.post("/logout", async (req, res) => {
   res.status(200).json({ success: true, message: "Logged out" });
 });
 
-// POST /api/auth/google — verify Firebase ID token and issue a JWT session.
-// New Google users always get the "candidate" role; existing accounts keep their role.
-router.post("/google", authLimiter, async (req, res) => {
+// Firebase validates social and email/password credentials. The API links the
+// Firebase identity to the existing app profile and issues its normal JWT.
+async function firebaseSignIn(req, res) {
   try {
     const idToken = String(req.body?.idToken || "");
     if (!idToken) {
       return res.status(400).json({ success: false, message: "idToken is required" });
     }
-
-    const apiKey = process.env.FIREBASE_API_KEY;
-    const clientId = process.env.FIREBASE_WEB_CLIENT_ID;
-    if (!apiKey || !clientId) {
-      return res.status(503).json({ success: false, message: "Google sign-in is not configured on the server" });
+    if (!env.FIREBASE_API_KEY || !env.FIREBASE_PROJECT_ID) {
+      return res.status(503).json({ success: false, message: "Firebase sign-in is not configured on the server" });
     }
 
-    // Verify the ID token using Google's v3 tokeninfo endpoint with the project's API key.
-    const tokenInfoUrl = `https://www.googleapis.com/oauth2/v3/tokeninfo?id_token=${encodeURIComponent(idToken)}&key=${apiKey}`;
-    const tokenRes = await fetch(tokenInfoUrl);
-    let tokenInfo;
-    try {
-      tokenInfo = await tokenRes.json();
-    } catch {
-      return res.status(401).json({ success: false, message: "Google token verification failed" });
+    // Firebase validates the ID token against the project API key and returns
+    // the authoritative provider and profile claims.
+    const firebaseUser = await verifyFirebaseIdToken(idToken, env.FIREBASE_API_KEY);
+    if (!firebaseUser) {
+      return res.status(401).json({ success: false, message: "Firebase sign-in token is invalid or expired" });
     }
-    if (!tokenRes.ok || tokenInfo.error) {
-      return res.status(401).json({ success: false, message: "Google token verification failed" });
-    }
-    // Aud check: the token must have been issued for this web app's client ID.
-    if (tokenInfo.aud !== clientId) {
-      return res.status(401).json({ success: false, message: "Token was not issued to this app" });
-    }
-    // Only allow sign‑in when the Google account email is verified.
-    if (String(tokenInfo.email_verified) !== "true") {
-      return res.status(403).json({ success: false, message: "Google account email is not verified" });
-    }
-    const email = String(tokenInfo.email || "").trim().toLowerCase();
-    if (!email) {
-      return res.status(400).json({ success: false, message: "Google account has no email" });
-    }
-    const sub = String(tokenInfo.sub || ""); // Firebase uid (googleUid)
 
-    const users = getDB().collection("users");
+    const identity =
+      getFirebaseSocialIdentity(firebaseUser) ||
+      getFirebasePasswordIdentity(firebaseUser);
+    if (!identity) {
+      return res.status(403).json({ success: false, message: "Unsupported Firebase sign-in provider" });
+    }
+    const { email, providerId, emailVerified } = identity;
+    const providerUid = identity.providerUid;
+
+    const providerUidField =
+      providerId === "google.com"
+        ? "googleUid"
+        : providerId === "github.com"
+          ? "githubUid"
+          : null;
     const now = new Date();
-    let user = await users.findOne({ email });
+    const users = getDB().collection("users");
+    let user = await users.findOne({ firebaseAuthUid: firebaseUser.localId });
+    const alreadyLinked = Boolean(user);
+    let created = false;
+
+    // Password accounts are linked by their imported Firebase UID. Never link
+    // a password token to a legacy Mongo account by email alone.
+    if (!user && providerId !== "password") user = await users.findOne({ email });
+    if (!user && providerId === "password") {
+      const legacyAccount = await users.findOne({ email });
+      if (legacyAccount) {
+        return res.status(409).json({
+          success: false,
+          message: "This account still needs to be migrated to Firebase. Please contact support.",
+        });
+      }
+    }
 
     if (user) {
-      // --- Link Google to existing account, keep the existing role ---
+      if (providerId !== "password" && !alreadyLinked && !emailVerified) {
+        return res.status(409).json({ success: false, message: "Verify your provider email before linking this account" });
+      }
+      const updates = {
+        lastLoginAt: now,
+      };
+      if (!alreadyLinked) updates.firebaseAuthUid = firebaseUser.localId;
+      if (providerUidField) updates[providerUidField] = providerUid;
+      if (!user.displayName && (firebaseUser.displayName || identity.identity?.displayName)) {
+        updates.displayName = firebaseUser.displayName || identity.displayName;
+      }
+      if (!user.photoURL && (firebaseUser.photoUrl || identity.identity?.photoUrl)) {
+        updates.photoURL = firebaseUser.photoUrl || identity.identity?.photoUrl;
+      }
+      if (emailVerified) updates.emailVerified = true;
       await users.updateOne(
         { _id: user._id },
-        {
-          $set: {
-            googleUid: sub,
-            displayName: tokenInfo.name || user.displayName,
-            photoURL: tokenInfo.picture || user.photoURL,
-            emailVerified: true,
-            lastLoginAt: now,
-          },
-        }
+        { $set: updates, $addToSet: { authProviders: providerId } },
       );
-      user = { ...user, googleUid: sub, lastLoginAt: now };
-      // Backfill legacy firebaseUid if missing (same pattern as /login)
+      user = { ...user, ...updates, authProviders: [...new Set([...(user.authProviders || []), providerId])] };
       if (!user.firebaseUid) {
-        const uid = crypto.randomUUID();
-        await users.updateOne({ _id: user._id }, { $set: { firebaseUid: uid } });
-        user.firebaseUid = uid;
+        user.firebaseUid = crypto.randomUUID();
+        await users.updateOne({ _id: user._id }, { $set: { firebaseUid: user.firebaseUid } });
       }
     } else {
-      // --- Create a new account (always candidate) ---
+      const profile = providerId === "password" && req.body?.profile && typeof req.body.profile === "object"
+        ? req.body.profile
+        : {};
+      const role = profile.role === "recruiter" ? "recruiter" : "candidate";
+      const displayName = String(firebaseUser.displayName || profile.displayName || "").trim();
       const newUser = {
         email,
-        role: "candidate",
-        displayName: tokenInfo.name || "",
-        photoURL: tokenInfo.picture || "",
-        googleUid: sub,
-        emailVerified: true,
+        role,
+        displayName,
+        photoURL: firebaseUser.photoUrl || identity.identity?.photoUrl || "",
+        firebaseAuthUid: firebaseUser.localId,
         firebaseUid: crypto.randomUUID(),
+        ...(providerUidField ? { [providerUidField]: providerUid } : {}),
+        authProviders: [providerId],
+        emailVerified,
         isSkillVerified: false,
         verifiedSkills: [],
         createdAt: now,
         lastLoginAt: now,
-        // No `password` field — Google‑only accounts cannot log in via email/password.
       };
-      const result = await users.insertOne(newUser);
-      user = { ...newUser, _id: result.insertedId };
-
-      // Concurrency guard: if insertOne threw a duplicate‑key error, fall back to findOne.
+      try {
+        const result = await users.insertOne(newUser);
+        user = { ...newUser, _id: result.insertedId };
+        created = true;
+      } catch (insertError) {
+        if (insertError?.code !== 11000) throw insertError;
+        if (providerId !== "password" && !emailVerified) {
+          return res.status(409).json({ success: false, message: "Verify your provider email before linking this account" });
+        }
+        user = await users.findOne({ email });
+        if (!user) throw insertError;
+        if (providerId === "password") {
+          return res.status(409).json({
+            success: false,
+            message: "This account still needs to be migrated to Firebase. Please contact support.",
+          });
+        }
+        const updates = {
+          firebaseAuthUid: firebaseUser.localId,
+          [providerUidField]: providerUid,
+          lastLoginAt: now,
+        };
+        await users.updateOne(
+          { _id: user._id },
+          { $set: updates, $addToSet: { authProviders: providerId } },
+        );
+        user = { ...user, ...updates };
+      }
     }
 
     const session = await issueSession(user);
-    const responseUser = publicUser(user);
-    responseUser.googleUid = user.googleUid;
-    res.status(user._id === result?.insertedId ? 201 : 200).json({
+    return res.status(created ? 201 : 200).json({
       success: true,
-      message: user._id === result?.insertedId ? "Signed in with Google" : "Signed in with Google",
+      message: providerId === "password"
+        ? (created ? "Account created" : "Signed in")
+        : `Signed in with ${providerId === "github.com" ? "GitHub" : "Google"}`,
       ...session,
-      user: responseUser,
+      user: publicUser(user),
     });
-  } catch (err) {
-    // Google auth error handled silently
+  } catch (error) {
+    console.error("Firebase sign-in failed");
+    return res.status(500).json({ success: false, message: "Server error during sign-in" });
   }
-});
+}
+
+router.post("/firebase", authLimiter, firebaseSignIn);
+// Keep the original endpoint available for already deployed frontend builds.
+router.post("/google", authLimiter, firebaseSignIn);
 
 // GET /api/auth/me
 router.get("/me", authenticateToken, async (req, res) => {
